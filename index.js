@@ -1,74 +1,249 @@
-const Discord = require("discord.js");
-const { keep_alive } = require("./keep_alive");
-const { Client, Message, MessageEmbed, Collection } = require("discord.js");
-const colors = require("colors");
-const fs = require("fs");
-const emojis = require("./config/emojis.json")
-const config = require("./config/config.json")
-// require('canvas').registerFont("Genta.ttf", {
-//   family: "Genta"
-// }); //loading a font
+require('dotenv').config();
 
-// client define
+const fs = require('fs');
+const path = require('path');
+const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
+const { DisTube } = require('distube');
+const { YtDlpPlugin } = require('@distube/yt-dlp');
+const { startDashboard } = require('./lib/dashboard');
+const storage = require('./lib/storage');
+
+const configPath = path.join(__dirname, 'config', 'config.json');
+const fileConfig = fs.existsSync(configPath) ? require(configPath) : {};
+
+const config = {
+  token: process.env.DISCORD_TOKEN || fileConfig.token,
+  clientId: process.env.CLIENT_ID || fileConfig.clientId,
+  defaultPrefix: process.env.DEFAULT_PREFIX || fileConfig.defaultPrefix || '!',
+  dashboardPort: Number(process.env.DASHBOARD_PORT || fileConfig.dashboardPort || 3000)
+};
+
+if (!config.token) {
+  console.error('Fehlender Bot-Token. Setze DISCORD_TOKEN oder config/config.json.');
+  process.exit(1);
+}
+
 const client = new Client({
-  messageCacheLifetime: 60,
-  fetchAllMembers: false,
-  messageCacheMaxSize: 10,
-  restTimeOffset: 0,
-  restWsBridgetimeout: 100,
-  shards: "auto",
-  disableEveryone: true,
-  partials: ["MESSAGE", "CHANNEL", "REACTION"],
-  presence : {
-    status : "dnd",
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.MessageContent
+  ]
+});
+
+const distube = new DisTube(client, {
+  leaveOnStop: false,
+  leaveOnEmpty: false,
+  leaveOnFinish: false,
+  plugins: [new YtDlpPlugin()]
+});
+
+function getPrefix(guildId) {
+  return storage.getGuildSettings(guildId, config.defaultPrefix).prefix;
+}
+
+function rememberVoiceChannel(guildId, channelId) {
+  storage.updateGuildSettings(guildId, { lastVoiceChannelId: channelId }, config.defaultPrefix);
+}
+
+function getHelp(prefix) {
+  return [
+    `${prefix}play <Song/URL>`,
+    `${prefix}skip`,
+    `${prefix}stop`,
+    `${prefix}queue`,
+    `${prefix}join  (Enter-Funktion: Bot joint deinen Kanal)`,
+    `${prefix}247 <on|off>`,
+    `${prefix}prefix <neu>`,
+    `${prefix}playlist create <name>`,
+    `${prefix}playlist add <name> <song/url>`,
+    `${prefix}playlist show <name>`,
+    `${prefix}playlist list`,
+    `${prefix}playlist remove <name> <index>`,
+    `${prefix}playlist delete <name>`,
+    `${prefix}playlist play <name>`
+  ].join('\n');
+}
+
+client.once('ready', async () => {
+  console.log(`✅ Eingeloggt als ${client.user.tag}`);
+
+  startDashboard({
+    port: config.dashboardPort,
+    defaultPrefix: config.defaultPrefix,
+    storage
+  });
+
+  const allGuilds = storage.getAllGuildSettings(config.defaultPrefix);
+  for (const [guildId, settings] of Object.entries(allGuilds)) {
+    if (!settings.alwaysOn || !settings.lastVoiceChannelId) continue;
+    const guild = client.guilds.cache.get(guildId);
+    const channel = guild?.channels?.cache?.get(settings.lastVoiceChannelId);
+    if (channel?.isVoiceBased()) {
+      try {
+        await distube.voices.join(channel);
+      } catch (err) {
+        console.error(`24/7 Rejoin fehlgeschlagen (${guildId}):`, err.message);
+      }
+    }
   }
 });
-module.exports = client;
 
-const mongoose = require("mongoose");
-mongoose
-  .connect(config.mongo, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-    useFindAndModify: false,
-    useCreateIndex: true,
+client.on('messageCreate', async (message) => {
+  if (!message.guild || message.author.bot) return;
+
+  const prefix = getPrefix(message.guild.id);
+  if (!message.content.startsWith(prefix)) return;
+
+  const [command, ...args] = message.content.slice(prefix.length).trim().split(/\s+/);
+  const cmd = (command || '').toLowerCase();
+
+  try {
+    if (cmd === 'help') return message.reply(`**Verfügbare Commands**\n\n${getHelp(prefix)}`);
+
+    if (cmd === 'join') {
+      const channel = message.member.voice.channel;
+      if (!channel) return message.reply('Bitte zuerst einem Voice-Channel beitreten.');
+      await distube.voices.join(channel);
+      rememberVoiceChannel(message.guild.id, channel.id);
+      return message.reply('🎧 Ich bin beigetreten (Enter-Funktion aktiv).');
+    }
+
+    if (cmd === '247') {
+      const value = (args[0] || '').toLowerCase();
+      if (!['on', 'off'].includes(value)) return message.reply(`Nutzung: ${prefix}247 <on|off>`);
+
+      const enabled = value === 'on';
+      const patch = { alwaysOn: enabled };
+
+      if (enabled && message.member.voice.channel) {
+        await distube.voices.join(message.member.voice.channel);
+        patch.lastVoiceChannelId = message.member.voice.channel.id;
+      }
+
+      storage.updateGuildSettings(message.guild.id, patch, config.defaultPrefix);
+      return message.reply(`24/7 Modus ist jetzt **${enabled ? 'AN' : 'AUS'}**.`);
+    }
+
+    if (cmd === 'prefix') {
+      const newPrefix = args[0];
+      if (!newPrefix || newPrefix.length > 3) return message.reply('Bitte gib einen Prefix mit 1-3 Zeichen an.');
+      storage.updateGuildSettings(message.guild.id, { prefix: newPrefix }, config.defaultPrefix);
+      return message.reply(`Prefix wurde auf \`${newPrefix}\` gesetzt.`);
+    }
+
+    if (cmd === 'play') {
+      const query = args.join(' ');
+      const voice = message.member.voice.channel;
+      if (!query) return message.reply(`Nutzung: ${prefix}play <song/url>`);
+      if (!voice) return message.reply('Bitte zuerst einem Voice-Channel beitreten.');
+      rememberVoiceChannel(message.guild.id, voice.id);
+      await distube.play(voice, query, { textChannel: message.channel, member: message.member });
+      return;
+    }
+
+    if (cmd === 'skip') return message.reply((await distube.skip(message), '⏭️ Übersprungen.'));
+    if (cmd === 'stop') return message.reply((await distube.stop(message), '⏹️ Gestoppt.'));
+
+    if (cmd === 'queue') {
+      const queue = distube.getQueue(message);
+      if (!queue || !queue.songs.length) return message.reply('Queue ist leer.');
+      const lines = queue.songs.slice(0, 10).map((song, i) => `${i + 1}. ${song.name}`);
+      return message.reply(`**Queue:**\n${lines.join('\n')}`);
+    }
+
+    if (cmd === 'playlist') {
+      const action = (args.shift() || '').toLowerCase();
+      const name = args.shift();
+      const db = storage.readDb();
+      const guild = storage.ensureGuild(db, message.guild.id, config.defaultPrefix);
+
+      if (!action) return message.reply(`Nutzung: ${prefix}playlist <create|add|show|list|remove|delete|play> ...`);
+      if (action === 'list') {
+        const names = Object.keys(guild.playlists);
+        return message.reply(names.length ? `Playlists: ${names.join(', ')}` : 'Keine Playlists vorhanden.');
+      }
+      if (!name) return message.reply('Bitte gib einen Playlist-Namen an.');
+
+      if (action === 'create') {
+        if (!guild.playlists[name]) guild.playlists[name] = [];
+        storage.writeDb(db);
+        return message.reply(`Playlist **${name}** erstellt.`);
+      }
+
+      if (action === 'delete') {
+        delete guild.playlists[name];
+        storage.writeDb(db);
+        return message.reply(`Playlist **${name}** gelöscht.`);
+      }
+
+      if (action === 'add') {
+        const query = args.join(' ');
+        if (!query) return message.reply(`Nutzung: ${prefix}playlist add <name> <song/url>`);
+        if (!guild.playlists[name]) guild.playlists[name] = [];
+        guild.playlists[name].push(query);
+        storage.writeDb(db);
+        return message.reply(`Zu **${name}** hinzugefügt: ${query}`);
+      }
+
+      if (action === 'show') {
+        const items = guild.playlists[name] || [];
+        if (!items.length) return message.reply('Playlist leer oder nicht vorhanden.');
+        return message.reply(`**${name}**\n${items.map((x, i) => `${i + 1}. ${x}`).join('\n')}`);
+      }
+
+      if (action === 'remove') {
+        const index = Number(args[0]);
+        if (!Number.isInteger(index) || index < 1) return message.reply(`Nutzung: ${prefix}playlist remove <name> <index>`);
+        if (!guild.playlists[name] || !guild.playlists[name][index - 1]) return message.reply('Index ungültig.');
+        const [removed] = guild.playlists[name].splice(index - 1, 1);
+        storage.writeDb(db);
+        return message.reply(`Entfernt: ${removed}`);
+      }
+
+      if (action === 'play') {
+        const items = guild.playlists[name] || [];
+        const voice = message.member.voice.channel;
+        if (!items.length) return message.reply('Playlist leer oder nicht vorhanden.');
+        if (!voice) return message.reply('Bitte zuerst einem Voice-Channel beitreten.');
+
+        rememberVoiceChannel(message.guild.id, voice.id);
+        for (const song of items) {
+          await distube.play(voice, song, { textChannel: message.channel, member: message.member });
+        }
+        return message.reply(`Playlist **${name}** wird abgespielt.`);
+      }
+
+      return message.reply('Unbekannte Playlist-Aktion.');
+    }
+  } catch (error) {
+    console.error(error);
+    return message.reply(`Fehler: ${error.message}`);
+  }
+});
+
+distube
+  .on('playSong', (queue, song) => {
+    const embed = new EmbedBuilder().setTitle('🎶 Jetzt spielt').setDescription(song.name).setColor(0x2b2d31);
+    queue.textChannel.send({ embeds: [embed] });
   })
-  .then(console.log(
-    `
-    ..............................................................................
-    ........................ Mongo DB Connected ..................................
-    ..............................................................................
-    `
-  ));
-
-
-client.setMaxListeners(50);
-require('events').defaultMaxListeners = 50;
-
-// //Loading discord-buttons
-const dbs = require('discord-buttons');
-dbs(client);
-
-
-// Global Variables
-client.commands = new Collection();
-client.aliases = new Collection();
-client.events = new Collection();
-client.cooldowns = new Collection();
-client.category = fs.readdirSync("./commands/");
-client.db = require('quick.db')
-
-
-function requirehandlers() {
-  client.basicshandlers = Array(
-    "command", "events", "distube"
-  );
-  client.basicshandlers.forEach(handler => {
-    try { require(`./handlers/${handler}`)(client); } catch (e) { console.log(e) }
+  .on('addSong', (queue, song) => {
+    queue.textChannel.send(`➕ **${song.name}** zur Queue hinzugefügt.`);
+  })
+  .on('error', (channel, error) => {
+    console.error(error);
+    if (channel) channel.send(`Fehler: ${error.message}`);
+  })
+  .on('finish', (queue) => {
+    const guildId = queue?.textChannel?.guild?.id;
+    if (!guildId) return;
+    const settings = storage.getGuildSettings(guildId, config.defaultPrefix);
+    if (!settings.alwaysOn) queue.voice.leave();
   });
-} requirehandlers();
 
+process.on('unhandledRejection', (error) => {
+  console.error('Unhandled Rejection:', error);
+});
 
 client.login(config.token);
-
-module.exports.requirehandlers = requirehandlers;
