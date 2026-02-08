@@ -50,3 +50,8 @@ Dashboard: `http://localhost:3000`
 - `!playlist create chill`
 - `!playlist add chill https://www.youtube.com/watch?v=...`
 - `!playlist play chill`
+
+
+## Sicherheit
+- **Token niemals im Code hardcoden oder committen.** Nutze `.env` (DISCORD_TOKEN).
+- Falls ein Token öffentlich geteilt wurde, bitte sofort im Discord Developer Portal **neu generieren**.

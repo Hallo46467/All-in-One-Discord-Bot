@@ -53,7 +53,7 @@ function getHelp(prefix) {
     `${prefix}skip`,
     `${prefix}stop`,
     `${prefix}queue`,
-    `${prefix}join  (Enter-Funktion: Bot joint deinen Kanal)`,
+    `${prefix}join | ${prefix}enter`,
     `${prefix}247 <on|off>`,
     `${prefix}prefix <neu>`,
     `${prefix}playlist create <name>`,
@@ -64,6 +64,22 @@ function getHelp(prefix) {
     `${prefix}playlist delete <name>`,
     `${prefix}playlist play <name>`
   ].join('\n');
+}
+
+function getQueue(message) {
+  return distube.getQueue(message) || distube.getQueue(message.guildId);
+}
+
+async function tryRejoinGuild(guildId, channelId) {
+  const guild = client.guilds.cache.get(guildId);
+  const channel = guild?.channels?.cache?.get(channelId);
+  if (!channel?.isVoiceBased()) return;
+
+  try {
+    await distube.voices.join(channel);
+  } catch (err) {
+    console.error(`24/7 Rejoin fehlgeschlagen (${guildId}):`, err.message);
+  }
 }
 
 client.once('ready', async () => {
@@ -78,15 +94,19 @@ client.once('ready', async () => {
   const allGuilds = storage.getAllGuildSettings(config.defaultPrefix);
   for (const [guildId, settings] of Object.entries(allGuilds)) {
     if (!settings.alwaysOn || !settings.lastVoiceChannelId) continue;
-    const guild = client.guilds.cache.get(guildId);
-    const channel = guild?.channels?.cache?.get(settings.lastVoiceChannelId);
-    if (channel?.isVoiceBased()) {
-      try {
-        await distube.voices.join(channel);
-      } catch (err) {
-        console.error(`24/7 Rejoin fehlgeschlagen (${guildId}):`, err.message);
-      }
-    }
+    await tryRejoinGuild(guildId, settings.lastVoiceChannelId);
+  }
+});
+
+client.on('voiceStateUpdate', async (oldState, newState) => {
+  if (oldState.member?.id !== client.user?.id) return;
+  const guildId = oldState.guild.id;
+  const settings = storage.getGuildSettings(guildId, config.defaultPrefix);
+  if (!settings.alwaysOn || !settings.lastVoiceChannelId) return;
+
+  const disconnected = oldState.channelId && !newState.channelId;
+  if (disconnected) {
+    await tryRejoinGuild(guildId, settings.lastVoiceChannelId);
   }
 });
 
@@ -102,7 +122,7 @@ client.on('messageCreate', async (message) => {
   try {
     if (cmd === 'help') return message.reply(`**Verfügbare Commands**\n\n${getHelp(prefix)}`);
 
-    if (cmd === 'join') {
+    if (cmd === 'join' || cmd === 'enter') {
       const channel = message.member.voice.channel;
       if (!channel) return message.reply('Bitte zuerst einem Voice-Channel beitreten.');
       await distube.voices.join(channel);
@@ -115,9 +135,12 @@ client.on('messageCreate', async (message) => {
       if (!['on', 'off'].includes(value)) return message.reply(`Nutzung: ${prefix}247 <on|off>`);
 
       const enabled = value === 'on';
-      const patch = { alwaysOn: enabled };
+      if (enabled && !message.member.voice.channel) {
+        return message.reply('Für 24/7 AN musst du in einem Voice-Channel sein.');
+      }
 
-      if (enabled && message.member.voice.channel) {
+      const patch = { alwaysOn: enabled };
+      if (enabled) {
         await distube.voices.join(message.member.voice.channel);
         patch.lastVoiceChannelId = message.member.voice.channel.id;
       }
@@ -143,11 +166,22 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
-    if (cmd === 'skip') return message.reply((await distube.skip(message), '⏭️ Übersprungen.'));
-    if (cmd === 'stop') return message.reply((await distube.stop(message), '⏹️ Gestoppt.'));
+    if (cmd === 'skip') {
+      const queue = getQueue(message);
+      if (!queue) return message.reply('Es gibt keine aktive Queue.');
+      await distube.skip(message);
+      return message.reply('⏭️ Übersprungen.');
+    }
+
+    if (cmd === 'stop') {
+      const queue = getQueue(message);
+      if (!queue) return message.reply('Es gibt keine aktive Queue.');
+      await distube.stop(message);
+      return message.reply('⏹️ Gestoppt.');
+    }
 
     if (cmd === 'queue') {
-      const queue = distube.getQueue(message);
+      const queue = getQueue(message);
       if (!queue || !queue.songs.length) return message.reply('Queue ist leer.');
       const lines = queue.songs.slice(0, 10).map((song, i) => `${i + 1}. ${song.name}`);
       return message.reply(`**Queue:**\n${lines.join('\n')}`);
