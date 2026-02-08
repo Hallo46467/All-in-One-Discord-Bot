@@ -1,0 +1,6 @@
+{
+  "token": "DEIN_DISCORD_BOT_TOKEN",
+  "clientId": "DEINE_BOT_CLIENT_ID",
+  "defaultPrefix": "!",
+  "dashboardPort": 3000
+}

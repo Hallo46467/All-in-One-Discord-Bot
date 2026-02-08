@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MusicBot Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <h1>Discord Musikbot Dashboard</h1>
+    <p>Verwalte Prefix, 24/7 und Playlists pro Server.</p>
+
+    <section class="card">
+      <label for="guildId">Guild ID</label>
+      <input id="guildId" placeholder="123456789012345678" />
+      <button id="loadBtn">Laden</button>
+    </section>
+
+    <section class="card" id="settingsCard" hidden>
+      <h2>Einstellungen</h2>
+      <div class="row">
+        <label>Prefix</label>
+        <input id="prefixInput" maxlength="3" />
+      </div>
+      <div class="row">
+        <label>24/7 Modus</label>
+        <input id="alwaysOnInput" type="checkbox" />
+      </div>
+      <button id="saveSettingsBtn">Speichern</button>
+    </section>
+
+    <section class="card" id="playlistCard" hidden>
+      <h2>Playlists</h2>
+      <div class="row">
+        <input id="playlistName" placeholder="Playlistname" />
+        <button id="createPlaylistBtn">Playlist erstellen</button>
+      </div>
+      <div class="row">
+        <input id="trackPlaylistName" placeholder="Playlistname" />
+        <input id="trackQuery" placeholder="Songname oder URL" />
+        <button id="addTrackBtn">Song hinzufügen</button>
+      </div>
+      <ul id="playlistList"></ul>
+    </section>
+  </main>
+
+  <script src="/script.js"></script>
+</body>
+</html>
